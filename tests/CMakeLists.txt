@@ -21,7 +21,8 @@ add_executable(lancast-core-tests
     core/audio_resample_test.cpp
     core/json_reader_test.cpp
     core/fuzz_test.cpp
-    core/adapt_test.cpp)
+    core/adapt_test.cpp
+    core/subframe_test.cpp)
 target_link_libraries(lancast-core-tests PRIVATE lancast::core GTest::gtest_main)
 lancast_set_warnings(lancast-core-tests)
 gtest_discover_tests(lancast-core-tests)
@@ -64,3 +65,10 @@ add_executable(lancast-test-host
     ${PROJECT_SOURCE_DIR}/cmake/lancast.manifest)
 target_link_libraries(lancast-test-host PRIVATE lancast::host d3d11 dxgi)
 lancast_set_warnings(lancast-test-host)
+
+# Sonda de red contra un host real (otro PC): compara ritmos de envío midiendo pérdida, FEC y tiempo de red.
+add_executable(lancast-net-probe
+    interop/net_probe.cpp
+    ${PROJECT_SOURCE_DIR}/cmake/lancast.manifest)
+target_link_libraries(lancast-net-probe PRIVATE lancast::client)
+lancast_set_warnings(lancast-net-probe)

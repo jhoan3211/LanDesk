@@ -51,6 +51,8 @@ TEST(Settings, RoundtripThroughToml) {
     s.client.stream.custom_width = 3440;
     s.client.stream.custom_height = 1440;
     s.client.stream.scaling = ScalingMode::Native;
+    s.client.stream.pacing_mbps = kPacingUnlimited;
+    s.client.stream.pacing_on_cable = true;
     s.client.profiles = default_profiles();
 
     const AppSettings out = settings_from_toml(settings_to_toml(s));

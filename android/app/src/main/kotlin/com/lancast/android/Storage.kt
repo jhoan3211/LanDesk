@@ -142,7 +142,14 @@ class Storage(context: Context) : PairingStore {
     override fun hostIdAt(address: String): String? = paired().firstOrNull { it.address == address }?.id
 
     override fun updateAddress(hostId: String, address: String) {
-        if (address.isNotEmpty() && pairings.contains("$hostId.name")) pairings.edit().putString("$hostId.address", address).apply()
+        if (address.isEmpty() || !pairings.contains("$hostId.name")) return
+        val old = pairings.getString("$hostId.address", "") ?: ""
+        if (old == address) return
+        pairings.edit().putString("$hostId.address", address).apply()
+        if (old.isEmpty()) return
+        // La MAC (Wake-on-LAN) y los recientes se guardan por IP: siguen al equipo a su IP nueva (DHCP).
+        prefs.getString("mac.$old", null)?.let { prefs.edit().putString("mac.$address", it).remove("mac.$old").apply() }
+        if (old in recent) recent = recent.map { if (it == old) address else it }
     }
 
     private fun encrypt(secret: ByteArray): String {

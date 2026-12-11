@@ -757,9 +757,15 @@ class StreamActivity : Activity(), SessionListener, TouchController.Host {
     private fun chooseQuality() {
         val resolutions = listOf("screen" to "Igual a esta pantalla", "720" to "720p", "1080" to "1080p", "1440" to "1440p")
         val bitrates = listOf(20, 40, 60, 100, 0)
-        val pacing = listOf(0, 300, 500)
+        val pacing = listOf(0, 300, 500, PACING_UNLIMITED)
         val items = resolutions.map { "Resolución: ${it.second}" } + bitrates.map { if (it == 0) "Bitrate: automático" else "Bitrate: $it Mbps" } +
-            pacing.map { if (it == 0) "Ritmo de envío: sin límite" else "Ritmo de envío: $it Mbps (si hay cortes por Wi-Fi)" }
+            pacing.map {
+                when (it) {
+                    0 -> "Ritmo de envío: automático"
+                    PACING_UNLIMITED -> "Ritmo de envío: sin ritmo (de golpe)"
+                    else -> "Ritmo de envío: $it Mbps (si hay cortes por Wi-Fi)"
+                }
+            }
         AlertDialog.Builder(this).setTitle("Calidad").setItems(items.toTypedArray()) { _, i ->
             when {
                 i < resolutions.size -> storage.resolution = resolutions[i].first
@@ -948,6 +954,8 @@ class StreamActivity : Activity(), SessionListener, TouchController.Host {
     companion object {
         const val EXTRA_ADDRESS = "address"
         const val EXTRA_PORT = "port"
+        // Igual que kPacingUnlimited del PC: sin ritmo. 0 = automático (lo decide el host desde 1.10).
+        const val PACING_UNLIMITED = 100_000
         private const val REQUEST_FILES = 7
         private const val REQUEST_MIC = 8
     }

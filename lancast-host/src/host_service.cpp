@@ -24,6 +24,7 @@
 #include "lancast/platform/platform.hpp"
 #include "lancast/platform/service.hpp"
 #include "lancast/platform/session_crypto.hpp"
+#include "lancast/platform/system.hpp"
 #include "streamer.hpp"
 
 namespace lancast::host {
@@ -49,6 +50,7 @@ std::array<std::uint8_t, 16> parse_device_id(const std::string& hex) {
 }  // namespace
 
 struct Session {
+    sys::KeepAwake awake;   // El equipo no se suspende mientras haya una sesión (ni un espectador) conectada.
     std::string client_id;  // Id del equipo cliente (hex).
     std::unique_ptr<net::SecureChannel> channel;
     session::Keys keys;

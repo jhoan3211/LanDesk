@@ -197,7 +197,8 @@ struct StreamConfig {
     std::uint8_t stream_index = 0;    // Opcional (1.3+): 0 = principal, 1 = segunda ventana.
     bool enabled = true;              // Opcional (1.3+): false = detener ese stream.
     bool adaptive = true;             // Opcional (1.4+): bajar resolución/FPS si el codificador no da abasto.
-    std::uint32_t pacing_mbps = 0;    // Opcional (1.7+): ritmo máximo de envío de cada cuadro (0 = sin límite).
+    std::uint32_t pacing_mbps = 0;    // Opcional (1.7+): ritmo de envío de cada cuadro. Desde 1.10, 0 = automático y
+                                      // kPacingUnlimited = sin ritmo (antes 0 era sin ritmo).
     void write(ByteWriter& w) const;
     static std::optional<StreamConfig> read(ByteReader& r);
 };

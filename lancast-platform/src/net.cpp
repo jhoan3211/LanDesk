@@ -399,4 +399,14 @@ bool wake_on_lan(const std::string& mac, std::uint32_t last_ip) {
     return true;
 }
 
+std::optional<bool> route_is_wireless(std::uint32_t ip) {
+    if ((ip >> 24) == 127) return false;
+    DWORD index = 0;
+    if (GetBestInterface(htonl(ip), &index) != NO_ERROR) return std::nullopt;
+    MIB_IF_ROW2 row{};
+    row.InterfaceIndex = index;
+    if (GetIfEntry2(&row) != NO_ERROR) return std::nullopt;
+    return row.Type == IF_TYPE_IEEE80211;
+}
+
 }  // namespace lancast::net

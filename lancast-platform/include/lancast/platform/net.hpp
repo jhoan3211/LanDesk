@@ -139,6 +139,9 @@ struct LocalAddress {
 // locales (y directo a `last_ip` si se conoce). false si la MAC no es válida.
 bool wake_on_lan(const std::string& mac, std::uint32_t last_ip = 0);
 
+// ¿La ruta hacia `ip` (orden de host) sale por un adaptador Wi-Fi? nullopt si no se puede saber.
+[[nodiscard]] std::optional<bool> route_is_wireless(std::uint32_t ip);
+
 // IPv4 de los adaptadores activos (excluye loopback), primero los que tienen puerta de enlace.
 [[nodiscard]] std::vector<LocalAddress> local_addresses();
 

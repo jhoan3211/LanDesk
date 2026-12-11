@@ -147,16 +147,44 @@ RealtimeThread::~RealtimeThread() {
     if (handle_ != nullptr) AvRevertMmThreadCharacteristics(handle_);
 }
 
+KeepAwake::KeepAwake(const wchar_t* reason) {
+    REASON_CONTEXT ctx{};
+    ctx.Version = POWER_REQUEST_CONTEXT_VERSION;
+    ctx.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+    ctx.Reason.SimpleReasonString = const_cast<wchar_t*>(reason);
+    HANDLE h = PowerCreateRequest(&ctx);
+    if (h == INVALID_HANDLE_VALUE) {
+        log::warn("No se pudo crear la solicitud de energía (error {})", GetLastError());
+        return;
+    }
+    const bool system_ok = PowerSetRequest(h, PowerRequestSystemRequired) != FALSE;
+    // La pantalla también: con el monitor apagado la captura deja de entregar cuadros.
+    const bool display_ok = PowerSetRequest(h, PowerRequestDisplayRequired) != FALSE;
+    if (!system_ok && !display_ok) {
+        log::warn("No se pudo impedir la suspensión (error {})", GetLastError());
+        CloseHandle(h);
+        return;
+    }
+    handle_ = h;
+}
+
+KeepAwake::~KeepAwake() {
+    if (handle_ == nullptr) return;
+    PowerClearRequest(handle_, PowerRequestDisplayRequired);
+    PowerClearRequest(handle_, PowerRequestSystemRequired);
+    CloseHandle(handle_);
+}
+
 bool add_firewall_rules() {
     const std::wstring exe = exe_path().wstring();
-    // Un solo cmd elevado: borra reglas previas y crea TCP+UDP de entrada solo para el perfil Privado.
-    const std::wstring script =
-        L"/c netsh advfirewall firewall delete rule name=\"LanCast\" >nul 2>&1 & "
-        L"netsh advfirewall firewall add rule name=\"LanCast\" dir=in action=allow profile=private protocol=TCP program=\"" +
-        exe +
-        L"\" & "
-        L"netsh advfirewall firewall add rule name=\"LanCast\" dir=in action=allow profile=private protocol=UDP program=\"" +
-        exe + L"\"";
+    // Un solo cmd elevado: borra las reglas previas de LanCast y todas las de este exe (las que crea el aviso de
+    // Windows abren también las redes públicas), y crea TCP+UDP de entrada solo para el perfil Privado y la subred
+    // local: en una red marcada como pública, o desde fuera de la LAN, nadie puede intentar conectarse.
+    const std::wstring add = L"netsh advfirewall firewall add rule name=\"LanCast\" dir=in action=allow profile=private "
+                             L"remoteip=localsubnet program=\"" + exe + L"\" protocol=";
+    const std::wstring script = L"/c netsh advfirewall firewall delete rule name=\"LanCast\" >nul 2>&1 & "
+                                L"netsh advfirewall firewall delete rule name=all program=\"" + exe + L"\" >nul 2>&1 & " +
+                                add + L"TCP & " + add + L"UDP";
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof(info);
     info.fMask = SEE_MASK_NOCLOSEPROCESS;

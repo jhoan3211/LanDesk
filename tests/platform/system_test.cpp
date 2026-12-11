@@ -1,4 +1,4 @@
-// Firma digital y registro de volcados de memoria.
+// Firma digital, registro de volcados de memoria, Wake-on-LAN y solicitudes de energía.
 
 #include <gtest/gtest.h>
 
@@ -10,6 +10,7 @@
 #include "lancast/platform/crash.hpp"
 #include "lancast/platform/net.hpp"
 #include "lancast/platform/signature.hpp"
+#include "lancast/platform/system.hpp"
 
 namespace fs = std::filesystem;
 
@@ -58,4 +59,24 @@ TEST(WakeOnLan, RejectsInvalidMacsAndSendsValidOnes) {
     // Una MAC de documentación: el paquete sale por broadcast (nadie la tiene).
     EXPECT_TRUE(lancast::net::wake_on_lan("02:00:5e:10:00:01"));
     EXPECT_TRUE(lancast::net::wake_on_lan("02-00-5E-10-00-01", 0x7F000001));
+}
+
+TEST(Network, RouteTypeToTheHost) {
+    lancast::net::WinsockScope winsock;
+    EXPECT_EQ(lancast::net::route_is_wireless(0x7F000001), false);  // Este mismo equipo: nunca Wi-Fi.
+    // A la propia red local: se sabe el tipo de adaptador (cable o Wi-Fi), si hay red.
+    for (const auto& a : lancast::net::local_addresses()) {
+        EXPECT_TRUE(lancast::net::route_is_wireless(a.broadcast - 1).has_value());
+    }
+}
+
+TEST(KeepAwake, HoldsAPowerRequestWhileAlive) {
+    // No necesita administrador: cualquier proceso puede pedir que el equipo no se suspenda.
+    lancast::sys::KeepAwake a;
+    EXPECT_TRUE(a.active());
+    {
+        lancast::sys::KeepAwake b(L"prueba");  // Varias a la vez (una por sesión) son independientes.
+        EXPECT_TRUE(b.active());
+    }
+    EXPECT_TRUE(a.active());
 }

@@ -104,6 +104,10 @@ proto::StreamConfig App::make_stream_config() const {
     c.slices = s.slices;
     c.adaptive = s.adaptive;
     c.pacing_mbps = s.pacing_mbps;
+    // Automático: el host reparte cada cuadro en ~2 ms. Por cable (2,5 Gb de punta a punta) no evita pérdidas y suma
+    // latencia a los cuadros grandes (medido: 0 pérdidas sin ritmo; un cuadro clave de 200 KB pasa de 1,3 a 2 ms),
+    // así que solo se pide por Wi-Fi, salvo que el usuario lo active también por cable. Si no se sabe, se reparte.
+    if (c.pacing_mbps == 0 && !s.pacing_on_cable && route_wireless_ == false) c.pacing_mbps = kPacingUnlimited;
     return c;
 }
 
@@ -160,6 +164,7 @@ void App::start_connect(const std::string& address) {
     }
     session_->set_auto_fec(settings_.client.stream.fec_auto);
     session_->set_microphone(settings_.client.microphone);
+    route_wireless_ = net::route_is_wireless(ep->ip);
     session_->connect(*ep, caps, make_stream_config());
     last_client_state_ = client::State::Connecting;
 

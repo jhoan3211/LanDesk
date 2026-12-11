@@ -400,11 +400,16 @@ void App::draw_stream_settings(bool live) {
              "con la codificación. Solo si la GPU del host lo soporta.");
         row("Ritmo de envío");
         {
-            const std::uint32_t options[] = {0, 300, 500, 800};
-            const std::string label = s.pacing_mbps == 0 ? std::string{"Sin límite (cable)"} : std::format("{} Mbps", s.pacing_mbps);
+            const std::uint32_t options[] = {0, kPacingUnlimited, 300, 500, 800};
+            const auto name = [](std::uint32_t o) {
+                if (o == 0) return std::string{"Automático"};
+                if (o >= kPacingUnlimited) return std::string{"Sin ritmo (de golpe)"};
+                return std::format("{} Mbps (Wi-Fi)", o);
+            };
+            const std::string label = name(s.pacing_mbps);
             if (ImGui::BeginCombo("##pacing", label.c_str())) {
                 for (const std::uint32_t o : options) {
-                    const std::string item = o == 0 ? std::string{"Sin límite (cable)"} : std::format("{} Mbps (Wi-Fi)", o);
+                    const std::string item = name(o);
                     if (ImGui::Selectable(item.c_str(), s.pacing_mbps == o)) {
                         s.pacing_mbps = o;
                         changed = true;
@@ -413,9 +418,23 @@ void App::draw_stream_settings(bool live) {
                 ImGui::EndCombo();
             }
         }
-        help("El host reparte los paquetes de cada cuadro a este ritmo en vez de enviarlos todos de golpe. Por cable no hace "
-             "falta. Por Wi-Fi o pasando por un router de 1 Gb evita que las ráfagas se pierdan (sobre todo con bitrate alto); "
-             "suma poco: un cuadro de 100 KB a 500 Mbps tarda 1,6 ms en salir.");
+        help("El host reparte los paquetes de cada cuadro en vez de enviarlos todos de golpe: las ráfagas desbordan el búfer "
+             "del Wi-Fi (o de un router de 1 Gb) y se pierden paquetes aunque sobre ancho de banda. Automático reparte cada "
+             "cuadro en unos 2 ms (entre 400 y 2000 Mbps) si este equipo llega al host por Wi-Fi; por cable no, porque ahí "
+             "no evita pérdidas y suma latencia. Por Wi-Fi lento, un ritmo fijo más bajo puede ir mejor.");
+        row("Repartir también por cable");
+        ImGui::BeginDisabled(s.pacing_mbps != 0);
+        if (ImGui::Checkbox("##pacingcable", &s.pacing_on_cable)) changed = true;
+        ImGui::EndDisabled();
+        if (s.pacing_mbps == 0 && route_wireless_) {
+            ImGui::SameLine();
+            const bool paced = *route_wireless_ || s.pacing_on_cable;
+            ImGui::TextDisabled("%s", std::format("ahora: {}, {}", *route_wireless_ ? "por Wi-Fi" : "por cable",
+                                                  paced ? "repartiendo" : "de golpe").c_str());
+        }
+        help("Con el ritmo en Automático, activa el reparto aunque este equipo esté conectado por cable (por ejemplo, si el "
+             "host está a 2,5 Gb y este equipo a 1 Gb, o hay un switch con poco búfer en el medio y ves pérdidas en las "
+             "estadísticas).");
         row("Ajuste automático");
         if (ImGui::Checkbox("##adaptive", &s.adaptive)) changed = true;
         help("Si el codificador del host no da abasto (se salta más del 10 % de los cuadros o se le acumulan), baja la "
@@ -874,7 +893,9 @@ void App::draw_settings_page() {
     if (ImGui::Button("Crear reglas del firewall (perfil Privado)")) {
         toast(sys::add_firewall_rules() ? "Reglas del firewall creadas" : "No se crearon las reglas (¿cancelaste el aviso de Windows?)");
     }
-    help("Permite que otros equipos de la red privada se conecten a LanCast. Windows pedirá permiso de administrador.");
+    help("Permite que los equipos de tu red local (perfil Privado, misma subred) se conecten a LanCast. También borra "
+         "las reglas que Windows creó para este exe, que suelen abrir las redes públicas. Windows pedirá permiso de "
+         "administrador.");
 
     if (changed) save_settings();
 

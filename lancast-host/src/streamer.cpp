@@ -754,7 +754,7 @@ void Streamer::sender_loop() {
             send_queue_.pop_front();
         }
         // Todos los fragmentos de video miden lo mismo: se envían por lotes (UDP Send Offload).
-        pacer.set_rate(job.pace_mbps);
+        pacer.set_rate(media::pacing_rate_mbps(job.pace_mbps, job.data.size()));
         net::MediaSender::Batch batch(sender_, &pacer);
         media::packetize_frame(job.data, job.info, job.fec_percent, [&](std::span<const std::uint8_t> payload) {
             batch.add(*cipher, media::PacketType::Video, payload);
