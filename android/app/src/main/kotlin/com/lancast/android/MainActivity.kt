@@ -398,10 +398,23 @@ class MainActivity : Activity() {
     }
 
     private fun showHosts(hosts: List<DiscoveredHost>) {
+        // Un PC emparejado que aparece con otra IP (el router le dio una nueva): se actualiza la guardada para que
+        // la tarjeta de "Emparejados", los recientes y Wake-on-LAN apunten a la IP actual.
+        val pairedNow = storage.paired().associateBy { it.id }
+        var moved = false
+        for (h in hosts) {
+            val p = pairedNow[h.deviceId] ?: continue
+            if (h.address.isNotEmpty() && p.address != h.address) {
+                storage.updateAddress(p.id, h.address)
+                moved = true
+            }
+        }
+        if (moved) refreshPaired()
+
         if (hosts == found && hostsBox.childCount > 0) return
         found = hosts
         hostsBox.removeAllViews()
-        val paired = storage.paired().map { it.id }.toSet()
+        val paired = pairedNow.keys
         scanStatus.text = if (hosts.isEmpty()) {
             "No se encontró ningún PC. Abre LanCast en el PC y revisa que el teléfono esté en el mismo Wi-Fi (misma red que los PC)."
         } else {
