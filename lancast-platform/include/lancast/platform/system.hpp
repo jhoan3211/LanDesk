@@ -48,7 +48,24 @@ public:
 private:
     void* handle_ = nullptr;
 };
-// Crea reglas de entrada del firewall (perfil Privado) para LanCast.exe, pidiendo elevación (UAC).
+// Mientras viva el objeto, Windows no suspende el equipo ni apaga la pantalla por inactividad (una sesión que solo
+// transmite video no genera entrada local, y la suspensión cortaría la conexión). No impide la suspensión que pide
+// el usuario. Usa una solicitud de energía (visible en `powercfg /requests`), válida también desde el servicio.
+class KeepAwake {
+public:
+    explicit KeepAwake(const wchar_t* reason = L"LanCast: hay una sesión remota activa");
+    ~KeepAwake();
+    KeepAwake(const KeepAwake&) = delete;
+    KeepAwake& operator=(const KeepAwake&) = delete;
+    [[nodiscard]] bool active() const noexcept { return handle_ != nullptr; }
+
+private:
+    void* handle_ = nullptr;
+};
+
+// Crea reglas de entrada del firewall (perfil Privado, solo la subred local) para LanCast.exe, pidiendo elevación
+// (UAC). Antes borra todas las reglas de ese mismo exe, incluidas las que crea Windows con su aviso "Permitir acceso"
+// (que suelen abrir también las redes públicas).
 bool add_firewall_rules();
 bool set_autostart(bool enabled);
 void open_in_explorer(const std::filesystem::path& path);

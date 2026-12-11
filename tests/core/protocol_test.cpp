@@ -262,7 +262,7 @@ TEST(Protocol, ColorFeaturesAreOptional) {
         EXPECT_TRUE(out->adaptive);
     }
 
-    // StreamConfig 1.7: "pacing_mbps" opcional (ausente = sin límite).
+    // StreamConfig 1.7: "pacing_mbps" opcional (ausente = 0, que desde 1.10 es automático).
     cfg.pacing_mbps = 500;
     EXPECT_EQ(roundtrip(cfg).pacing_mbps, 500u);
     {

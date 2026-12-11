@@ -84,6 +84,16 @@ struct EncodedFrameInfo {
 void packetize_frame(std::span<const std::uint8_t> frame, const EncodedFrameInfo& info, int fec_percent,
                      const std::function<void(std::span<const std::uint8_t> payload)>& emit);
 
+// Ritmo de envío (Mbps) de un cuadro (o slice) de `bytes` bytes; 0 = sin ritmo (de golpe).
+// `requested` es el del cliente: un valor fijo se respeta; kPacingUnlimited (o más) = sin ritmo; 0 = automático:
+// el cuadro se reparte en ~kAutoPacingSpreadUs, a no menos de kAutoPacingMinMbps (los cuadros chicos no se
+// frenan) ni más de kAutoPacingMaxMbps (los grandes, como un cuadro clave, tampoco salen a ráfaga de 2,5 Gb).
+// Así el switch no recibe ráfagas que desborden su búfer y el FEC queda para las pérdidas inevitables.
+inline constexpr std::uint32_t kAutoPacingSpreadUs = 2000;
+inline constexpr std::uint32_t kAutoPacingMinMbps = 400;
+inline constexpr std::uint32_t kAutoPacingMaxMbps = 2000;
+[[nodiscard]] std::uint32_t pacing_rate_mbps(std::uint32_t requested, std::size_t bytes) noexcept;
+
 struct AssembledFrame {
     std::vector<std::uint8_t> data;
     EncodedFrameInfo info;

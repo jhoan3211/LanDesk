@@ -149,6 +149,7 @@ private:
     WINDOWPLACEMENT saved_placement_{sizeof(WINDOWPLACEMENT)};
     bool tray_added_ = false;
     bool settings_dirty_ = false;
+    std::optional<bool> route_wireless_;  // ¿Se llega al host conectado por Wi-Fi? (ritmo de envío automático)
     std::uint64_t settings_dirty_since_ = 0;
 
     gpu::Device device_;

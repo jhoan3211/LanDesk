@@ -176,13 +176,17 @@ void disable_software_sas() {
     }
 }
 
+// Borra la regla del servicio y todas las del exe instalado (también las que crea el aviso de Windows, que suelen
+// abrir las redes públicas); si `add`, crea TCP+UDP de entrada solo para el perfil Privado y la subred local.
 void set_firewall(const std::filesystem::path& exe, bool add) {
     const std::wstring netsh = system_exe(L"netsh.exe");
     run_hidden(netsh + L" advfirewall firewall delete rule name=\"" + kFirewallRule + L"\"");
+    run_hidden(netsh + L" advfirewall firewall delete rule name=all program=\"" + exe.wstring() + L"\"");
     if (!add) return;
     for (const wchar_t* proto : {L"TCP", L"UDP"}) {
         run_hidden(netsh + L" advfirewall firewall add rule name=\"" + kFirewallRule +
-                   L"\" dir=in action=allow profile=private protocol=" + proto + L" program=\"" + exe.wstring() + L"\"");
+                   L"\" dir=in action=allow profile=private remoteip=localsubnet protocol=" + proto + L" program=\"" +
+                   exe.wstring() + L"\"");
     }
 }
 
@@ -445,9 +449,9 @@ platform::Result<void> uninstall() {
         stop_service(svc.h);
         if (!DeleteService(svc.h) && GetLastError() != ERROR_SERVICE_MARKED_FOR_DELETE) return win32_error("DeleteService");
     }
-    set_firewall({}, false);
-    disable_software_sas();
     const std::filesystem::path target = installed_exe();
+    set_firewall(target, false);
+    disable_software_sas();
     std::error_code ec;
     if (!std::filesystem::equivalent(sys::exe_path(), target, ec)) {
         for (int i = 0; i < 20 && std::filesystem::exists(target, ec); ++i) {

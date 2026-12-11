@@ -42,7 +42,7 @@ object Diagnostics {
         line()
         line("== Ajustes ==")
         line("Resolución ${storage.resolution} · FPS ${storage.fps} · bitrate ${storage.bitrateMbps} Mbps · códec ${storage.codec} · " +
-            "audio ${storage.audio} · ritmo ${storage.pacingMbps} Mbps · touchpad ${storage.touchpad}")
+            "audio ${storage.audio} · ritmo ${when (storage.pacingMbps) { 0 -> "automático"; StreamActivity.PACING_UNLIMITED -> "sin ritmo"; else -> "${storage.pacingMbps} Mbps" }} · touchpad ${storage.touchpad}")
         line("Equipos emparejados: ${storage.paired().size} · equipos que controlan este teléfono: ${storage.clients().size}")
         line()
         line("== Última sesión ==")

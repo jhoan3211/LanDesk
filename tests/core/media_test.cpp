@@ -7,6 +7,7 @@
 
 #include "lancast/core/loss_meter.hpp"
 #include "lancast/core/media.hpp"
+#include "lancast/core/settings.hpp"
 
 using namespace lancast;
 using namespace lancast::media;
@@ -275,4 +276,22 @@ TEST(LossMeter, LateBeyondGraceAndRestart) {
     m.take();
     for (std::uint64_t s = 1; s <= 20; ++s) m.received(s);
     EXPECT_EQ(m.take().lost, 0u);
+}
+
+TEST(Pacing, AutoSpreadsEachFrameOverAFewMilliseconds) {
+    // Automático: ~2 ms por cuadro, entre 400 y 2000 Mbps.
+    EXPECT_EQ(pacing_rate_mbps(0, 20'000), kAutoPacingMinMbps);    // Cuadro chico: no se frena por debajo del mínimo.
+    EXPECT_EQ(pacing_rate_mbps(0, 250'000), 1000u);                // 250 KB en 2 ms = 1000 Mbps.
+    EXPECT_EQ(pacing_rate_mbps(0, 2'000'000), kAutoPacingMaxMbps); // Cuadro clave grande: tope (8 ms en vez de 2).
+    // Un valor fijo del cliente se respeta; "sin ritmo" (o más, de un cliente raro) no espera.
+    EXPECT_EQ(pacing_rate_mbps(300, 2'000'000), 300u);
+    EXPECT_EQ(pacing_rate_mbps(kPacingUnlimited, 100'000), 0u);
+    EXPECT_EQ(pacing_rate_mbps(kPacingUnlimited + 1, 100'000), 0u);
+}
+
+TEST(Pacing, AutoKeepsSmallFramesUnderTwoMilliseconds) {
+    for (std::size_t bytes = 1'000; bytes <= 500'000; bytes += 7'000) {
+        const std::uint32_t mbps = pacing_rate_mbps(0, bytes);
+        EXPECT_LE(bytes * 8 / mbps, 2000u + 1) << bytes;  // µs que tarda en salir
+    }
 }

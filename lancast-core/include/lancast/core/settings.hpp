@@ -15,6 +15,9 @@ inline constexpr std::uint16_t kDefaultControlPort = 47984;  // TCP: control. +1
 inline constexpr std::uint16_t kDefaultMediaPort = 47998;    // UDP: video y audio.
 inline constexpr std::uint16_t kDiscoveryPort = 47999;       // UDP broadcast: descubrimiento.
 inline constexpr std::uint16_t kDefaultWebPort = 47990;      // HTTPS: cliente web para el celular.
+// Ritmo de envío pedido por el cliente: 0 = automático (ver media::pacing_rate_mbps); este valor = sin ritmo (cada
+// cuadro sale de golpe). Un host anterior a 1.10 lo toma como 100 Gbps, que en la práctica también es "sin ritmo".
+inline constexpr std::uint32_t kPacingUnlimited = 100'000;
 
 enum class CodecChoice : std::uint8_t { Auto, H264, Hevc, Av1 };
 enum class RateControl : std::uint8_t { Cbr, Vbr };
@@ -49,7 +52,8 @@ struct StreamSettings {
     bool intra_refresh = false;
     bool slices = true;         // Envío por slices: la red empieza antes de que termine de codificarse el cuadro.
     bool adaptive = true;       // El host baja resolución/FPS solo si su codificador no da abasto.
-    std::uint32_t pacing_mbps = 0;  // Ritmo máximo de envío de cada cuadro (0 = sin límite; útil por Wi-Fi).
+    std::uint32_t pacing_mbps = 0;  // Ritmo de envío de cada cuadro: 0 = automático, kPacingUnlimited = sin ritmo, o Mbps.
+    bool pacing_on_cable = false;   // Automático: repartir también cuando el cliente llega al host por cable (no solo Wi-Fi).
 
     friend bool operator==(const StreamSettings&, const StreamSettings&) = default;
 };

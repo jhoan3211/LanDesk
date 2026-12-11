@@ -64,3 +64,10 @@ add_executable(lancast-test-host
     ${PROJECT_SOURCE_DIR}/cmake/lancast.manifest)
 target_link_libraries(lancast-test-host PRIVATE lancast::host d3d11 dxgi)
 lancast_set_warnings(lancast-test-host)
+
+# Sonda de red contra un host real (otro PC): compara ritmos de envío midiendo pérdida, FEC y tiempo de red.
+add_executable(lancast-net-probe
+    interop/net_probe.cpp
+    ${PROJECT_SOURCE_DIR}/cmake/lancast.manifest)
+target_link_libraries(lancast-net-probe PRIVATE lancast::client)
+lancast_set_warnings(lancast-net-probe)

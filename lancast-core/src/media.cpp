@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "lancast/core/fec.hpp"
+#include "lancast/core/settings.hpp"
 
 namespace lancast::media {
 
@@ -68,6 +69,13 @@ BlockLayout block_layout(std::size_t frame_size) noexcept {
     layout.block_count = (layout.total_shards + kMaxDataShardsPerBlock - 1) / kMaxDataShardsPerBlock;
     layout.shards_per_block = (layout.total_shards + layout.block_count - 1) / layout.block_count;
     return layout;
+}
+
+std::uint32_t pacing_rate_mbps(std::uint32_t requested, std::size_t bytes) noexcept {
+    if (requested >= kPacingUnlimited) return 0;
+    if (requested != 0) return requested;
+    const std::uint64_t mbps = static_cast<std::uint64_t>(bytes) * 8 / kAutoPacingSpreadUs;  // bits/µs = Mbps
+    return static_cast<std::uint32_t>(std::clamp<std::uint64_t>(mbps, kAutoPacingMinMbps, kAutoPacingMaxMbps));
 }
 
 void packetize_frame(std::span<const std::uint8_t> frame, const EncodedFrameInfo& info, int fec_percent,
