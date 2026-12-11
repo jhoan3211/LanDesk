@@ -1,19 +1,27 @@
-// Codificador NVIDIA NVENC directo (sin Media Foundation): preset P1 + "ultra low latency", modo asíncrono
-// con eventos (varios frames en vuelo), intra-refresh bajo demanda y varios slices por frame.
+// Codificador NVIDIA NVENC directo (sin Media Foundation): preset P1 + "ultra low latency", varios frames en
+// vuelo, intra-refresh bajo demanda y varios slices por frame.
+// Dos modos de salida:
+//  - Sub-frame (si se piden slices y la GPU tiene NV_ENC_CAPS_SUPPORT_SUBFRAME_READBACK, solo H.264/HEVC):
+//    modo síncrono + enableSubFrameWrite; un hilo sondea nvEncLockBitstream sin esperar y entrega cada slice en
+//    cuanto la GPU lo escribe, así la red empieza a enviar antes de que termine el cuadro (como AMF).
+//  - Asíncrono con eventos: el cuadro completo sale de una vez.
 // nvEncodeAPI64.dll lo instala el driver de NVIDIA (se necesita un driver compatible con la API 13.1).
 
 #include "win.hpp"
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <format>
 #include <map>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "lancast/core/log.hpp"
+#include "lancast/core/subframe.hpp"
 #include "lancast/platform/mf_codec.hpp"
 #include "nvEncodeAPI.h"
 
@@ -25,11 +33,47 @@ using MaxVersionFn = NVENCSTATUS(NVENCAPI*)(uint32_t*);
 
 constexpr std::size_t kSlots = 6;  // Frames que pueden estar codificándose a la vez.
 
+// Sub-frame: cada cuánto se sondea el bitstream y cuántos cuadros seguidos sin señal de "terminado"
+// (hwEncodeStatus == 2) se toleran antes de pasar a leer el cuadro completo con un lock bloqueante.
+constexpr std::int64_t kPollIntervalUs = 250;
+constexpr int kMaxSubframeTimeouts = 5;
+
 struct Slot {
     NV_ENC_OUTPUT_PTR bitstream = nullptr;
-    HANDLE event = nullptr;
+    HANDLE event = nullptr;  // Solo en modo asíncrono.
     NV_ENC_INPUT_PTR mapped = nullptr;
     bool busy = false;
+    std::uint64_t timestamp_us = 0;
+    bool idr = false;  // Se pidió IDR (o es el primer cuadro): el lock parcial aún no informa pictureType.
+};
+
+// Espera corta y precisa para el sondeo (Sleep tiene una resolución de ~1-15 ms).
+class PollTimer {
+public:
+    PollTimer() {
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+        constexpr DWORD CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
+#endif
+        timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    }
+    ~PollTimer() {
+        if (timer_ != nullptr) CloseHandle(timer_);
+    }
+    PollTimer(const PollTimer&) = delete;
+    PollTimer& operator=(const PollTimer&) = delete;
+
+    void wait(std::int64_t us) const {
+        LARGE_INTEGER due{};
+        due.QuadPart = -us * 10;  // Relativo, en unidades de 100 ns.
+        if (timer_ == nullptr || !SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE)) {
+            SwitchToThread();  // Windows sin temporizador de alta resolución (anterior a 1803).
+            return;
+        }
+        WaitForSingleObject(timer_, 100);
+    }
+
+private:
+    HANDLE timer_ = nullptr;
 };
 
 class NvencEncoder final : public Encoder {
@@ -64,7 +108,14 @@ public:
     static platform::Result<std::unique_ptr<NvencEncoder>> create(const gpu::Device& device, const EncoderConfig& cfg) {
         std::unique_ptr<NvencEncoder> e{new NvencEncoder()};
         e->config_ = cfg;
-        if (auto r = e->init(device); !r) return std::unexpected(r.error());
+        auto r = e->init(device, true);
+        if (r) return e;
+        if (!e->subframe_) return std::unexpected(r.error());
+        // El driver rechazó el modo sub-frame: sesión nueva en modo asíncrono (cuadro completo).
+        log::warn("NVENC: modo sub-frame rechazado ({}); se usa salida por cuadro completo", r.error().message());
+        e.reset(new NvencEncoder());
+        e->config_ = cfg;
+        if (auto r2 = e->init(device, false); !r2) return std::unexpected(r2.error());
         return e;
     }
 
@@ -136,9 +187,11 @@ public:
         pic.inputBuffer = map.mappedResource;
         pic.bufferFmt = map.mappedBufferFmt;
         pic.outputBitstream = slot.bitstream;
-        pic.completionEvent = slot.event;
+        pic.completionEvent = subframe_ ? nullptr : slot.event;
         pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
         pic.inputTimeStamp = timestamp_us;
+        slot.timestamp_us = timestamp_us;
+        slot.idr = first_frame_.exchange(false) || force_keyframe;
         if (force_keyframe) {
             pic.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
         } else if (refresh_requested_.exchange(false) && intra_refresh_) {
@@ -199,6 +252,7 @@ public:
     [[nodiscard]] std::string backend() const override { return "NVENC directo"; }
     [[nodiscard]] const EncoderConfig& config() const override { return config_; }
     [[nodiscard]] bool intra_refresh_active() const override { return intra_refresh_; }
+    [[nodiscard]] bool slices_active() const override { return subframe_; }
 
 private:
     NvencEncoder() = default;
@@ -223,7 +277,15 @@ private:
         c.rcParams.zeroReorderDelay = 1;
     }
 
-    platform::Result<void> init(const gpu::Device& device) {
+    [[nodiscard]] int caps(const GUID& codec, NV_ENC_CAPS cap) const {
+        NV_ENC_CAPS_PARAM p{};
+        p.version = NV_ENC_CAPS_PARAM_VER;
+        p.capsToQuery = cap;
+        int value = 0;
+        return api_.nvEncGetEncodeCaps(encoder_, codec, &p, &value) == NV_ENC_SUCCESS ? value : 0;
+    }
+
+    platform::Result<void> init(const gpu::Device& device, bool allow_subframe) {
         dll_ = LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (dll_ == nullptr) return std::unexpected(platform::Error{"nvEncodeAPI64.dll no está instalado (driver de NVIDIA)", 0});
         auto max_version = reinterpret_cast<MaxVersionFn>(GetProcAddress(dll_, "NvEncodeAPIGetMaxSupportedVersion"));
@@ -363,7 +425,14 @@ private:
         init_params_.darHeight = config_.size.height;
         init_params_.frameRateNum = config_.fps;
         init_params_.frameRateDen = 1;
-        init_params_.enableEncodeAsync = 1;
+        // Sub-frame exige modo síncrono (reportSliceOffsets no funciona con enableEncodeAsync).
+        // AV1 queda fuera: aquí se codifica con un solo tile, así que no habría nada que adelantar.
+        subframe_ = allow_subframe && config_.slices && config_.codec != Codec::Av1 &&
+                    caps(codec_guid, NV_ENC_CAPS_SUPPORT_SUBFRAME_READBACK) != 0;
+        slice_count_ = config_.slices ? slices : 1;
+        init_params_.enableEncodeAsync = subframe_ ? 0 : 1;
+        init_params_.reportSliceOffsets = subframe_ ? 1 : 0;
+        init_params_.enableSubFrameWrite = subframe_ ? 1 : 0;
         init_params_.enablePTD = 1;
         init_params_.encodeConfig = &encode_config_;
         init_params_.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
@@ -383,6 +452,7 @@ private:
                 return std::unexpected(platform::Error{"NVENC: nvEncCreateBitstreamBuffer", 0});
             }
             s.bitstream = b.bitstreamBuffer;
+            if (subframe_) continue;  // Modo síncrono: sin eventos de finalización.
             s.event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
             NV_ENC_EVENT_PARAMS ev{};
             ev.version = NV_ENC_EVENT_PARAMS_VER;
@@ -392,16 +462,23 @@ private:
             }
         }
 
+        if (subframe_) {
+            // sliceOffsets: el driver pide un array del tamaño del cuadro en macrobloques (cota superior también para HEVC).
+            slice_offsets_.assign(static_cast<std::size_t>((config_.size.width + 15) / 16) * ((config_.size.height + 15) / 16), 0);
+        }
+
         name_ = std::format("NVIDIA NVENC {}", to_string(config_.codec));
         running_ = true;
         output_thread_ = std::thread([this] { output_loop(); });
-        log::info("Codificador: {} directo ({}x{} @ {} fps, {} kbps, {}, preset {}{})", name_, config_.size.width,
+        log::info("Codificador: {} directo ({}x{} @ {} fps, {} kbps, {}, preset {}{}{})", name_, config_.size.width,
                   config_.size.height, config_.fps, config_.bitrate_kbps, to_string(config_.rate_control),
-                  config_.low_latency ? "P1" : "P4", intra_refresh_ ? ", intra-refresh" : "");
+                  config_.low_latency ? "P1" : "P4", intra_refresh_ ? ", intra-refresh" : "",
+                  subframe_ ? std::format(", {} slices sub-frame", slice_count_)
+                            : (config_.slices ? ", slices sin sub-frame (cuadro completo)" : ""));
         return {};
     }
 
-    // Recoge los frames terminados en orden (el codificador asíncrono avisa con un evento por frame).
+    // Recoge los frames en orden: en modo asíncrono espera el evento de cada uno; en sub-frame lo va sondeando.
     void output_loop() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         while (running_) {
@@ -414,34 +491,110 @@ private:
                 index = in_flight_.front();
             }
             Slot& slot = slots_[index];
-            if (WaitForSingleObject(slot.event, 100) != WAIT_OBJECT_0) continue;
-
-            EncodedPacket packet;
-            NV_ENC_LOCK_BITSTREAM lock_params{};
-            lock_params.version = NV_ENC_LOCK_BITSTREAM_VER;
-            lock_params.outputBitstream = slot.bitstream;
-            if (api_.nvEncLockBitstream(encoder_, &lock_params) == NV_ENC_SUCCESS) {
-                const auto* bytes = static_cast<const std::uint8_t*>(lock_params.bitstreamBufferPtr);
-                packet.data.assign(bytes, bytes + lock_params.bitstreamSizeInBytes);
-                packet.timestamp_us = lock_params.outputTimeStamp;
-                packet.keyframe = lock_params.pictureType == NV_ENC_PIC_TYPE_IDR || lock_params.pictureType == NV_ENC_PIC_TYPE_I;
-                api_.nvEncUnlockBitstream(encoder_, slot.bitstream);
+            if (subframe_) {
+                read_subframe(slot);
+            } else {
+                if (WaitForSingleObject(slot.event, 100) != WAIT_OBJECT_0) continue;
+                read_whole(slot);
             }
             if (slot.mapped != nullptr) {
                 api_.nvEncUnmapInputResource(encoder_, slot.mapped);
                 slot.mapped = nullptr;
             }
-
-            OutputCallback cb;
             {
                 std::scoped_lock lock(mutex_);
                 in_flight_.pop_front();
                 slot.busy = false;
-                cb = callback_;
-                if (!cb && !packet.data.empty()) output_.push_back(std::move(packet));
             }
             cv_.notify_all();
-            if (cb && !packet.data.empty()) cb(std::move(packet));
+        }
+    }
+
+    // Entrega un paquete: al callback (envío directo) o a la cola de encode().
+    void deliver(EncodedPacket&& packet) {
+        OutputCallback cb;
+        {
+            std::scoped_lock lock(mutex_);
+            cb = callback_;
+            if (!cb) output_.push_back(std::move(packet));
+        }
+        if (cb) {
+            cb(std::move(packet));
+        } else {
+            cv_.notify_all();
+        }
+    }
+
+    // Modo asíncrono: el evento ya avisó que el cuadro terminó; se lee entero.
+    void read_whole(Slot& slot) {
+        EncodedPacket packet;
+        NV_ENC_LOCK_BITSTREAM lock_params{};
+        lock_params.version = NV_ENC_LOCK_BITSTREAM_VER;
+        lock_params.outputBitstream = slot.bitstream;
+        if (api_.nvEncLockBitstream(encoder_, &lock_params) == NV_ENC_SUCCESS) {
+            const auto* bytes = static_cast<const std::uint8_t*>(lock_params.bitstreamBufferPtr);
+            packet.data.assign(bytes, bytes + lock_params.bitstreamSizeInBytes);
+            packet.timestamp_us = lock_params.outputTimeStamp;
+            packet.keyframe = lock_params.pictureType == NV_ENC_PIC_TYPE_IDR || lock_params.pictureType == NV_ENC_PIC_TYPE_I;
+            api_.nvEncUnlockBitstream(encoder_, slot.bitstream);
+        }
+        if (!packet.data.empty()) deliver(std::move(packet));
+    }
+
+    // Modo sub-frame: se sondea el bitstream con locks que no esperan y cada slice terminado sale enseguida.
+    // La lógica (cuándo cortar, cuándo cerrar el cuadro, plazo y lock bloqueante) está en lancast/core/subframe.hpp,
+    // probada con un driver simulado; aquí solo se traduce a llamadas de NVENC.
+    void read_subframe(Slot& slot) {
+        const bool to_callback = [&] {
+            std::scoped_lock lock(mutex_);
+            return static_cast<bool>(callback_);
+        }();
+        subframe::Params params;
+        params.poll = subframe_polling_ && to_callback;  // encode() quiere el cuadro entero: lock bloqueante directo.
+        // Plazo para la señal de "terminado" (hwEncodeStatus == 2): 2 cuadros, mínimo 20 ms.
+        params.deadline = std::chrono::microseconds(std::max<std::int64_t>(2'000'000 / std::max<std::uint32_t>(config_.fps, 1), 20'000));
+        params.poll_interval = std::chrono::microseconds(kPollIntervalUs);
+        params.slice_count = slice_count_;
+        params.keyframe = slot.idr;
+
+        const auto lock = [&](bool blocking, auto&& visit) {
+            NV_ENC_LOCK_BITSTREAM lock_params{};
+            lock_params.version = NV_ENC_LOCK_BITSTREAM_VER;
+            lock_params.outputBitstream = slot.bitstream;
+            lock_params.doNotWait = blocking ? 0 : 1;
+            lock_params.sliceOffsets = slice_offsets_.data();
+            const NVENCSTATUS st = api_.nvEncLockBitstream(encoder_, &lock_params);
+            if (st == NV_ENC_ERR_LOCK_BUSY && !blocking) return subframe::LockStatus::Busy;
+            if (st != NV_ENC_SUCCESS) {
+                log::warn("NVENC: nvEncLockBitstream ({}): cuadro descartado", static_cast<int>(st));
+                return subframe::LockStatus::Error;
+            }
+            subframe::LockView view;
+            view.data = static_cast<const std::uint8_t*>(lock_params.bitstreamBufferPtr);
+            view.size = lock_params.bitstreamSizeInBytes;
+            view.slices = lock_params.numSlices;
+            view.encoder_done = lock_params.hwEncodeStatus == 2;
+            view.keyframe = lock_params.pictureType == NV_ENC_PIC_TYPE_IDR || lock_params.pictureType == NV_ENC_PIC_TYPE_I;
+            visit(view);
+            api_.nvEncUnlockBitstream(encoder_, slot.bitstream);
+            return subframe::LockStatus::Ok;
+        };
+        const auto emit = [&](subframe::Chunk&& chunk) {
+            EncodedPacket packet;
+            packet.data = std::move(chunk.data);
+            packet.timestamp_us = slot.timestamp_us;
+            packet.keyframe = chunk.keyframe;
+            packet.slice_index = chunk.index;
+            packet.last_slice = chunk.last;
+            deliver(std::move(packet));
+        };
+        const subframe::Outcome outcome = subframe::read_frame(
+            params, lock, [] { return std::chrono::steady_clock::now(); },
+            [&](std::chrono::microseconds us) { poll_timer_.wait(us.count()); }, emit, [&] { return running_.load(); });
+
+        if (params.poll && done_signal_.add(outcome)) {
+            subframe_polling_ = false;
+            log::warn("NVENC: el driver no señala el fin de cuadro en modo sub-frame; se lee cada cuadro completo");
         }
     }
 
@@ -454,6 +607,15 @@ private:
     NV_ENC_INITIALIZE_PARAMS init_params_{};
     bool intra_refresh_ = false;
     std::atomic<bool> refresh_requested_{false};
+    std::atomic<bool> first_frame_{true};
+
+    // Modo sub-frame (solo lo tocan init y el hilo de salida, salvo subframe_, que es fijo tras init).
+    bool subframe_ = false;
+    bool subframe_polling_ = true;
+    subframe::DoneSignalWatch done_signal_{kMaxSubframeTimeouts};
+    std::uint32_t slice_count_ = 1;
+    std::vector<std::uint32_t> slice_offsets_;
+    PollTimer poll_timer_;
 
     std::array<Slot, kSlots> slots_{};
     std::size_t next_slot_ = 0;
