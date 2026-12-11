@@ -5,6 +5,7 @@
 
 #include <windows.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -26,7 +27,24 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr std::uint16_t kPort = 48984;  // Distinto del de la app real para no chocar si está abierta.
+// Puerto de control del host de prueba (+1 archivos, +14 medios). Distinto del de la app real (47984) y elegido al
+// arrancar entre varios bloques, para que dos ejecuciones a la vez (otra terminal, otra rama) no choquen.
+std::uint16_t g_port = 48984;
+
+constexpr std::uint16_t kFirstTestPort = 48984;
+constexpr int kPortBlocks = 8;  // Bloques de 20: 48984..49138, por debajo de los puertos efímeros (49152+).
+
+std::uint16_t pick_free_port() {
+    const int start = static_cast<int>(GetCurrentProcessId() % kPortBlocks);
+    for (int i = 0; i < kPortBlocks; ++i) {
+        const auto port = static_cast<std::uint16_t>(kFirstTestPort + ((start + i) % kPortBlocks) * 20);
+        auto ctl = net::TcpListener::bind(port);
+        auto fil = net::TcpListener::bind(static_cast<std::uint16_t>(port + 1));
+        auto med = net::UdpSocket::bind(static_cast<std::uint16_t>(port + 14));
+        if (ctl && fil && med) return port;  // Se liberan al salir: el host de cada test los vuelve a abrir.
+    }
+    return kFirstTestPort;  // Todos ocupados: el test lo dirá con su propio error de puerto.
+}
 
 template <typename F>
 bool wait_for(F&& cond, int timeout_ms) {
@@ -43,8 +61,8 @@ AppSettings make_settings(const char* name, const fs::path& receive) {
     crypto::random_bytes(id);
     s.device_id = to_hex(id);
     s.device_name = name;
-    s.host.control_port = kPort;
-    s.host.media_port = kPort + 14;
+    s.host.control_port = g_port;
+    s.host.media_port = g_port + 14;
     s.host.web_enabled = false;
     s.host.receive_folder = receive.string();
     s.client.receive_folder = receive.string();
@@ -79,10 +97,24 @@ class EndToEnd : public ::testing::Test {
 protected:
     static void SetUpTestSuite() {
         platform::enable_per_monitor_dpi_awareness();
-        root_ = fs::temp_directory_path() / L"lancast-e2e";
+        // Carpeta propia por proceso: ctest corre cada test en un proceso aparte y otra ejecución en paralelo no
+        // debe borrar los emparejamientos de esta. Las de ejecuciones viejas (más de un día) se limpian aquí.
+        const fs::path temp = fs::temp_directory_path();
         std::error_code ec;
+        const auto day_ago = fs::file_time_type::clock::now() - std::chrono::hours(24);
+        for (const auto& entry : fs::directory_iterator(temp, ec)) {
+            if (entry.is_directory(ec) && entry.path().filename().wstring().starts_with(L"lancast-e2e") &&
+                entry.last_write_time(ec) < day_ago) {
+                fs::remove_all(entry.path(), ec);
+            }
+        }
+        root_ = temp / (L"lancast-e2e-" + std::to_wstring(GetCurrentProcessId()));
         fs::remove_all(root_, ec);
         fs::create_directories(root_ / L"data");
+        {
+            net::WinsockScope winsock;
+            g_port = pick_free_port();
+        }
         SetEnvironmentVariableW(L"LANCAST_DATA_DIR", (root_ / L"data").c_str());
         log::set_min_level(log::Level::Debug);
         log::set_file(root_ / L"e2e.log");
@@ -106,7 +138,7 @@ TEST_F(EndToEnd, PairStreamTransferAndReconnect) {
 
     // 1) Primera conexión: pide PIN.
     client::ClientSession client(client_settings);
-    client.connect({0x7F000001, kPort}, make_caps("Cliente-Prueba"), make_config());
+    client.connect({0x7F000001, g_port}, make_caps("Cliente-Prueba"), make_config());
     ASSERT_TRUE(wait_for([&] { return client.state() == client::State::NeedPin; }, 5000)) << client.message();
     ASSERT_TRUE(wait_for([&] { return host.status().pin.has_value(); }, 2000));
     client.submit_pin(*host.status().pin);
@@ -358,7 +390,7 @@ TEST_F(EndToEnd, PairStreamTransferAndReconnect) {
     client.disconnect();
     ASSERT_TRUE(wait_for([&] { return !host.status().session_active; }, 5000));
     client::ClientSession again(client_settings);
-    again.connect({0x7F000001, kPort}, make_caps("Cliente-Prueba"), make_config());
+    again.connect({0x7F000001, g_port}, make_caps("Cliente-Prueba"), make_config());
     ASSERT_TRUE(wait_for([&] { return again.state() == client::State::Connected || again.state() == client::State::NeedPin ||
                                       again.state() == client::State::Failed; },
                          5000));
@@ -367,7 +399,7 @@ TEST_F(EndToEnd, PairStreamTransferAndReconnect) {
     // 5b) El mismo equipo vuelve a conectar sin cerrar la sesión anterior (como tras un corte de red):
     // el host reemplaza la sesión vieja y la vieja queda "reintentable".
     client::ClientSession third(client_settings);
-    third.connect({0x7F000001, kPort}, make_caps("Cliente-Prueba"), make_config());
+    third.connect({0x7F000001, g_port}, make_caps("Cliente-Prueba"), make_config());
     ASSERT_TRUE(wait_for([&] { return third.state() == client::State::Connected || third.state() == client::State::Failed; }, 8000));
     EXPECT_EQ(third.state(), client::State::Connected) << third.message();
     ASSERT_TRUE(wait_for([&] { return again.state() == client::State::Closed; }, 5000));
@@ -381,7 +413,7 @@ TEST_F(EndToEnd, PairStreamTransferAndReconnect) {
     // 6) Otro equipo con PIN incorrecto: rechazado.
     const AppSettings intruder_settings = make_settings("Intruso", root_ / L"x");
     client::ClientSession intruder(intruder_settings);
-    intruder.connect({0x7F000001, kPort}, make_caps("Intruso"), make_config());
+    intruder.connect({0x7F000001, g_port}, make_caps("Intruso"), make_config());
     ASSERT_TRUE(wait_for([&] { return intruder.state() == client::State::NeedPin; }, 5000));
     const std::string pin = host.status().pin.value_or("000000");
     intruder.submit_pin(pin == "123456" ? "654321" : "123456");
@@ -411,7 +443,7 @@ TEST_F(EndToEnd, ReconnectsWhenHostIpChanged) {
 
     {
         client::ClientSession first(client_settings);
-        first.connect({0x7F000001, kPort}, make_caps("Cliente-IP"), make_config());
+        first.connect({0x7F000001, g_port}, make_caps("Cliente-IP"), make_config());
         ASSERT_TRUE(wait_for([&] { return first.state() == client::State::NeedPin; }, 5000)) << first.message();
         ASSERT_TRUE(wait_for([&] { return host.status().pin.has_value(); }, 2000));
         first.submit_pin(*host.status().pin);
@@ -423,13 +455,13 @@ TEST_F(EndToEnd, ReconnectsWhenHostIpChanged) {
     // La IP guardada deja de existir (192.0.2.x es una red de documentación: nadie responde).
     auto paired = sys::load_paired();
     for (auto& d : paired) {
-        if (d.role == "host" && d.id_hex == host_settings.device_id) d.last_address = "192.0.2.123:" + std::to_string(kPort);
+        if (d.role == "host" && d.id_hex == host_settings.device_id) d.last_address = "192.0.2.123:" + std::to_string(g_port);
     }
     sys::save_paired(paired);
 
     const std::uint64_t t0 = gpu::now_us();
     client::ClientSession again(client_settings);
-    again.connect({0xC000027B, kPort}, make_caps("Cliente-IP"), make_config());
+    again.connect({0xC000027B, g_port}, make_caps("Cliente-IP"), make_config());
     ASSERT_TRUE(wait_for([&] { return again.state() == client::State::Connected || again.state() == client::State::NeedPin ||
                                       again.state() == client::State::Failed; }, 15000));
     EXPECT_EQ(again.state(), client::State::Connected) << "Debe entrar sin PIN en la IP nueva: " << again.message();
@@ -452,7 +484,7 @@ TEST_F(EndToEnd, QualityPresetLatency) {
     host.start(host_settings);
     ASSERT_TRUE(wait_for([&] { return host.status().listening; }, 2000)) << host.status().error;
     client::ClientSession client(client_settings);
-    client.connect({0x7F000001, kPort}, make_caps("Cliente-Calidad"), make_config());
+    client.connect({0x7F000001, g_port}, make_caps("Cliente-Calidad"), make_config());
     ASSERT_TRUE(wait_for([&] { return client.state() == client::State::NeedPin; }, 5000)) << client.message();
     ASSERT_TRUE(wait_for([&] { return host.status().pin.has_value(); }, 2000));
     client.submit_pin(*host.status().pin);
@@ -535,7 +567,7 @@ TEST_F(EndToEnd, BenchRepeatedRealLatency) {
     cfg.audio = false;
     cfg.hdr = false;
     cfg.chroma_444 = false;
-    client.connect({0x7F000001, kPort}, make_caps("Cliente-Lat"), cfg);
+    client.connect({0x7F000001, g_port}, make_caps("Cliente-Lat"), cfg);
     ASSERT_TRUE(wait_for([&] { return client.state() == client::State::NeedPin; }, 5000)) << client.message();
     ASSERT_TRUE(wait_for([&] { return host.status().pin.has_value(); }, 2000));
     client.submit_pin(*host.status().pin);
@@ -609,7 +641,7 @@ TEST_F(EndToEnd, BenchRepeatedRealLatency) {
 // Puerto ocupado al arrancar (la instancia anterior todavía se está cerrando): el host reintenta y escucha
 // en cuanto se libera.
 TEST_F(EndToEnd, HostRetriesWhenPortBusy) {
-    auto busy = net::TcpListener::bind(kPort);
+    auto busy = net::TcpListener::bind(g_port);
     ASSERT_TRUE(busy.has_value());
     host::HostService host;
     host.start(make_settings("Host-Puerto", root_ / L"host-recv-port"));
@@ -628,7 +660,7 @@ TEST_F(EndToEnd, SpectatorWatchesWhileAnotherControls) {
     host.start(host_settings);
     ASSERT_TRUE(wait_for([&] { return host.status().listening; }, 2000)) << host.status().error;
     auto pair = [&](client::ClientSession& c, const char* name) {
-        c.connect({0x7F000001, kPort}, make_caps(name), make_config());
+        c.connect({0x7F000001, g_port}, make_caps(name), make_config());
         if (!wait_for([&] { return c.state() == client::State::NeedPin; }, 5000)) return false;
         if (!wait_for([&] { return host.status().pin.has_value(); }, 2000)) return false;
         c.submit_pin(*host.status().pin);
@@ -689,7 +721,7 @@ TEST_F(EndToEnd, MicrophoneOnlyWhenHostHasVirtualCable) {
     ASSERT_TRUE(wait_for([&] { return host.status().listening; }, 2000)) << host.status().error;
     client::ClientSession client(client_settings);
     client.set_microphone(true);
-    client.connect({0x7F000001, kPort}, make_caps("Cliente-Mic"), make_config());
+    client.connect({0x7F000001, g_port}, make_caps("Cliente-Mic"), make_config());
     ASSERT_TRUE(wait_for([&] { return client.state() == client::State::NeedPin; }, 5000)) << client.message();
     ASSERT_TRUE(wait_for([&] { return host.status().pin.has_value(); }, 2000));
     client.submit_pin(*host.status().pin);
@@ -721,7 +753,7 @@ TEST_F(EndToEnd, AutoFecFollowsLoss) {
     cfg.fps = 60;
     cfg.chroma_444 = false;
     cfg.hdr = false;
-    client.connect({0x7F000001, kPort}, make_caps("Cliente-FEC"), cfg);
+    client.connect({0x7F000001, g_port}, make_caps("Cliente-FEC"), cfg);
     ASSERT_TRUE(wait_for([&] { return client.state() == client::State::NeedPin; }, 5000)) << client.message();
     ASSERT_TRUE(wait_for([&] { return host.status().pin.has_value(); }, 2000));
     client.submit_pin(*host.status().pin);
@@ -802,7 +834,7 @@ TEST_F(EndToEnd, HostReportsEncoderCalibration) {
     std::printf("  Host: codificador a %ux%u: %.2f ms (4:4:4 %.2f ms)\n", st.calibrated_size.width, st.calibrated_size.height,
                 st.encode_420_ms, st.encode_444_ms);
     client::ClientSession client(client_settings);
-    client.connect({0x7F000001, kPort}, make_caps("Cliente-Calib"), make_config());
+    client.connect({0x7F000001, g_port}, make_caps("Cliente-Calib"), make_config());
     ASSERT_TRUE(wait_for([&] { return client.state() == client::State::NeedPin; }, 5000)) << client.message();
     ASSERT_TRUE(wait_for([&] { return host.status().pin.has_value(); }, 2000));
     client.submit_pin(*host.status().pin);
