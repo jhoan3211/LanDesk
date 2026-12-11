@@ -18,8 +18,8 @@ android {
         applicationId = "com.lancast.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.9.1"
+        versionCode = 8
+        versionName = "1.10.0"
     }
 
     signingConfigs {
