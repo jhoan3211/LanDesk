@@ -3,7 +3,7 @@
 Cada versión publicada toma sus notas de la sección correspondiente de este archivo
 (`.github/workflows/release.yml`). El SHA-256 de `LanCast.exe` se agrega solo al publicar; el de `LanCast.apk` ("SHA-256 de LanCast.apk: …") se agrega al subir el APK (la app lo exige para actualizarse).
 
-## Sin publicar
+## 1.10.0
 
 - **El PC no se duerme durante una sesión**: mientras alguien está conectado (o mirando como espectador), el host le pide a Windows que no suspenda el equipo ni apague la pantalla. Antes, una sesión que solo miraba video (sin mover el ratón remoto) se cortaba cuando el PC se dormía por inactividad. No impide la suspensión que pide el usuario; se ve en `powercfg /requests` como "LanCast: hay una sesión remota activa".
 - **Ritmo de envío automático por Wi-Fi**: si el cliente llega al host por Wi-Fi, el host reparte los paquetes de cada cuadro en unos 2 ms (entre 400 y 2000 Mbps) en vez de mandarlos todos de golpe. Las ráfagas desbordan el búfer del Wi-Fi (o de un router de 1 Gb) y se pierden paquetes aunque sobre ancho de banda; el FEC los reparaba, pero gastando la paridad en pérdidas evitables. Por cable no se reparte: medido entre dos PC a 2,5 Gb, no hubo ni una pérdida sin ritmo, y repartir solo sumaba latencia (un cuadro clave de 200 KB pasaba de 1,3 a 2 ms; a 500 Mbps, a 3,3 ms). El nuevo ajuste **"Repartir también por cable"** lo activa igual. Siguen las opciones fijas (300, 500, 800 Mbps) y una nueva "Sin ritmo (de golpe)". El celular pide automático (va por Wi-Fi); los clientes anteriores piden 0, que el host nuevo toma como automático.
